@@ -1,0 +1,1708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SalesPulse Admin — Projection Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              100: '#e0e7ff',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+              900: '#312e81',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    html, body { font-family: 'Inter', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
+    .safe-bottom { padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
+    .scrollbar-thin::-webkit-scrollbar { height: 6px; width: 6px; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-up { animation: fadeUp 0.2s ease-out; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen antialiased">
+  <div id="toast-container" class="fixed top-4 right-4 left-4 sm:left-auto z-[100] flex flex-col gap-2 pointer-events-none"></div>
+
+  <div id="modal-root" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div id="modal-backdrop" class="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px]"></div>
+    <div id="modal-panel" class="relative w-full sm:max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden animate-fade-up"></div>
+  </div>
+
+  <div id="app"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ================================================================
+      // OPTIONAL LOCAL LOCK:
+      // Change this password, or set it to '' to open without a prompt.
+      // Keep admin.html privately on your own device (do NOT publish it).
+      // ================================================================
+      const ADMIN_PASSWORD = 'ChangeMe2027';
+      // ================================================================
+
+      const STORAGE_KEY = 'salespulse_admin_v2_state';
+      const UNLOCK_KEY = 'salespulse_admin_v2_unlocked';
+
+      const WEIGHT_UNITS = {
+        kg: { label: 'kg', toKg: 1 },
+        g: { label: 'g', toKg: 0.001 },
+        MT: { label: 'MT (ton)', toKg: 1000 },
+      };
+      const GROUP_COLORS = [
+        { id: 'indigo', dot: 'bg-indigo-500', bar: '#6366f1' },
+        { id: 'emerald', dot: 'bg-emerald-500', bar: '#10b981' },
+        { id: 'amber', dot: 'bg-amber-500', bar: '#f59e0b' },
+        { id: 'rose', dot: 'bg-rose-500', bar: '#f43f5e' },
+        { id: 'sky', dot: 'bg-sky-500', bar: '#0ea5e9' },
+        { id: 'violet', dot: 'bg-violet-500', bar: '#8b5cf6' },
+      ];
+
+      function defaultSiblingFormUrl() {
+        const clean = window.location.href.split(/[?#]/)[0];
+        if (/admin\.html$/i.test(clean)) return clean.replace(/admin\.html$/i, 'index.html');
+        return '';
+      }
+
+      function getNextMonth() {
+        const d = new Date();
+        d.setDate(1);
+        d.setMonth(d.getMonth() + 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      }
+
+      function formatMonth(ym) {
+        if (!ym || !ym.includes('-')) return ym || '';
+        const [y, m] = ym.split('-').map(Number);
+        return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+      }
+
+      function formatDateShort(iso) {
+        if (!iso) return '';
+        return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      }
+
+      function uid(prefix) {
+        return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      }
+
+      function escapeHtml(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function getColorMeta(id) {
+        return GROUP_COLORS.find(c => c.id === id) || GROUP_COLORS[0];
+      }
+
+      function formatNum(n, maxDec = 2) {
+        return (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: maxDec });
+      }
+
+      function toKg(weight, unit = 'kg') {
+        return (Number(weight) || 0) * (WEIGHT_UNITS[unit]?.toKg ?? 1);
+      }
+
+      function itemWeightPerPackKg(item) {
+        return toKg(item?.weightPerUnit ?? 0, item?.weightUnit || 'kg');
+      }
+
+      function formatWeightKg(kg) {
+        return `${formatNum(kg)} kg`;
+      }
+
+      function formatWeightSubMT(kg) {
+        return (Number(kg) || 0) >= 1000 ? `${formatNum(kg / 1000)} MT` : '';
+      }
+
+      function formatItemUnitWeight(item) {
+        return `${formatNum(item?.weightPerUnit || 0)} ${item?.weightUnit || 'kg'}`;
+      }
+
+      function pluralizeUnit(unit, count) {
+        const u = (unit || 'bag').trim();
+        const lower = u.toLowerCase();
+        if (Number(count) === 1 || lower.endsWith('s') || lower === 'pcs') return u;
+        if (lower.endsWith('x') || lower.endsWith('ch') || lower.endsWith('sh')) return `${u}es`;
+        return `${u}s`;
+      }
+
+      function subKey(month, deptId) {
+        return `${month}::${deptId}`;
+      }
+
+      function encodePayload(obj) {
+        const bytes = new TextEncoder().encode(JSON.stringify(obj));
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+
+      function decodePayload(str) {
+        const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '==='.slice((b64.length + 3) % 4);
+        const bin = atob(padded);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return JSON.parse(new TextDecoder().decode(bytes));
+      }
+
+      const Icons = {
+        chart: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z"/></svg>`,
+        box: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"/></svg>`,
+        users: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"/></svg>`,
+        scale: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0012 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.988 5.988 0 01-2.031.352 5.988 5.988 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971z"/></svg>`,
+        lock: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/></svg>`,
+        plus: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>`,
+        link: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg>`,
+        copy: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75"/></svg>`,
+        edit: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125"/></svg>`,
+        trash: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>`,
+        download: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>`,
+        upload: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/></svg>`,
+        check: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>`,
+        eye: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>`,
+        eyeOff: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88"/></svg>`,
+        search: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/></svg>`,
+        x: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>`,
+        chevronDown: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>`,
+        folder: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/></svg>`,
+        share: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"/></svg>`,
+        refresh: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>`,
+        external: `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/></svg>`,
+      };
+
+      // ---------- Demo Data (no prices) ----------
+      function createDemoState() {
+        const month = getNextMonth();
+        return {
+          activeMonth: month,
+          formBaseUrl: defaultSiblingFormUrl(),
+          replyEmail: '',
+          groups: [
+            { id: 'grp_grain', name: 'Grains & Staples', color: 'indigo' },
+            { id: 'grp_oil', name: 'Cooking Oil & Ghee', color: 'emerald' },
+            { id: 'grp_pack', name: 'Packaged Foods', color: 'amber' },
+          ],
+          items: [
+            { id: 'itm_1', groupId: 'grp_grain', name: 'Premium Basmati Rice', sku: 'GR-BR25', unit: 'bag', weightPerUnit: 25, weightUnit: 'kg' },
+            { id: 'itm_2', groupId: 'grp_grain', name: 'Whole Wheat Flour (Atta)', sku: 'GR-WF50', unit: 'bag', weightPerUnit: 50, weightUnit: 'kg' },
+            { id: 'itm_3', groupId: 'grp_grain', name: 'Refined Sugar', sku: 'GR-SG50', unit: 'bag', weightPerUnit: 50, weightUnit: 'kg' },
+            { id: 'itm_4', groupId: 'grp_oil', name: 'Sunflower Oil (12 × 1L)', sku: 'OL-SF12', unit: 'carton', weightPerUnit: 11.5, weightUnit: 'kg' },
+            { id: 'itm_5', groupId: 'grp_oil', name: 'Mustard Oil Tin Case', sku: 'OL-MS15', unit: 'carton', weightPerUnit: 15, weightUnit: 'kg' },
+            { id: 'itm_6', groupId: 'grp_pack', name: 'Instant Noodles Family Pack', sku: 'PF-ND30', unit: 'carton', weightPerUnit: 2.4, weightUnit: 'kg' },
+            { id: 'itm_7', groupId: 'grp_pack', name: 'CTC Black Tea Pouches', sku: 'PF-TE20', unit: 'box', weightPerUnit: 500, weightUnit: 'g' },
+          ],
+          departments: [
+            { id: 'dept_valley', name: 'Kathmandu Valley', leadName: 'Sita Gurung', email: 'valley@company.com' },
+            { id: 'dept_east', name: 'Eastern Region', leadName: 'Rohan Thapa', email: 'east@company.com' },
+            { id: 'dept_west', name: 'Western Region', leadName: 'Anil Karki', email: 'west@company.com' },
+            { id: 'dept_inst', name: 'Institutional / HoReCa', leadName: 'Meera Rai', email: 'horeca@company.com' },
+          ],
+          submissions: {
+            [subKey(month, 'dept_valley')]: {
+              submittedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+              note: 'Higher rice & oil demand expected before upcoming festival season.',
+              entries: { itm_1: 120, itm_2: 65, itm_3: 40, itm_4: 95, itm_5: 50, itm_6: 180, itm_7: 110 },
+            },
+            [subKey(month, 'dept_east')]: {
+              submittedAt: new Date(Date.now() - 3600000 * 7).toISOString(),
+              note: 'Wholesale distributors pre-booking flour and sugar.',
+              entries: { itm_1: 85, itm_2: 90, itm_3: 55, itm_4: 60, itm_5: 40, itm_6: 140, itm_7: 75 },
+            },
+          },
+        };
+      }
+
+      // ---------- State ----------
+      let state = loadState();
+      let ui = {
+        unlocked: !ADMIN_PASSWORD || sessionStorage.getItem(UNLOCK_KEY) === '1',
+        tab: 'dashboard', // 'dashboard' | 'items' | 'departments'
+        dashView: 'items', // 'items' | 'categories' | 'departments'
+        groupChartMetric: 'weight', // 'weight' | 'packs'
+        itemSearch: '',
+        itemGroupFilter: 'all',
+        collapsedGroups: {},
+      };
+
+      function loadState() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (p && Array.isArray(p.groups) && Array.isArray(p.items) && Array.isArray(p.departments)) {
+              p.submissions = p.submissions || {};
+              p.activeMonth = p.activeMonth || getNextMonth();
+              p.formBaseUrl = p.formBaseUrl ?? defaultSiblingFormUrl();
+              p.replyEmail = p.replyEmail || '';
+              p.items.forEach(it => {
+                if (it.weightPerUnit === undefined) it.weightPerUnit = 0;
+                if (!it.weightUnit || !WEIGHT_UNITS[it.weightUnit]) it.weightUnit = 'kg';
+                if (!it.unit) it.unit = 'bag';
+                delete it.price;
+              });
+              delete p.currency;
+              return p;
+            }
+          }
+        } catch (e) {}
+        const demo = createDemoState();
+        saveState(demo);
+        return demo;
+      }
+
+      function saveState(next = state) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch (e) {}
+      }
+
+      function lockAdmin() {
+        if (!ADMIN_PASSWORD) {
+          showToast('Set ADMIN_PASSWORD in admin.html to enable lock.', 'info');
+          return;
+        }
+        sessionStorage.removeItem(UNLOCK_KEY);
+        ui.unlocked = false;
+        render();
+        showToast('Dashboard locked', 'info');
+      }
+
+      // ---------- Toast & Modal ----------
+      function showToast(message, type = 'success') {
+        const container = document.getElementById('toast-container');
+        const el = document.createElement('div');
+        const palette = type === 'error' ? 'bg-rose-600' : type === 'info' ? 'bg-slate-800' : 'bg-emerald-600';
+        el.className = `${palette} text-white px-4 py-3 rounded-xl shadow-lg text-sm font-medium flex items-center gap-2.5 animate-fade-up pointer-events-auto`;
+        el.innerHTML = `${type === 'success' ? Icons.check : ''}<span>${escapeHtml(message)}</span>`;
+        container.appendChild(el);
+        setTimeout(() => {
+          el.style.opacity = '0';
+          el.style.transition = 'opacity 0.25s ease';
+          setTimeout(() => el.remove(), 250);
+        }, 2800);
+      }
+
+      function openModal(html, onBind) {
+        const root = document.getElementById('modal-root');
+        const panel = document.getElementById('modal-panel');
+        panel.innerHTML = html;
+        root.classList.remove('hidden');
+        document.body.classList.add('overflow-hidden');
+        if (onBind) onBind(panel);
+      }
+
+      function closeModal() {
+        document.getElementById('modal-root').classList.add('hidden');
+        document.body.classList.remove('overflow-hidden');
+      }
+
+      document.getElementById('modal-backdrop').addEventListener('click', closeModal);
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+      async function copyText(text, label = 'Copied to clipboard!') {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast(label);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          showToast(label);
+        }
+      }
+
+      // ---------- Build Links to Public index.html ----------
+      function getResolvedFormUrl() {
+        const raw = (state.formBaseUrl || '').trim();
+        if (raw) return raw.split('#')[0];
+        return defaultSiblingFormUrl();
+      }
+
+      function isLocalFormUrl(url) {
+        return !url || url.startsWith('file://');
+      }
+
+      function buildDepartmentLink(dept, month = state.activeMonth) {
+        const base = getResolvedFormUrl() || 'https://your-site.netlify.app/index.html';
+        const payload = {
+          v: 3,
+          m: month,
+          ae: state.replyEmail || '',
+          d: { id: dept.id, name: dept.name, leadName: dept.leadName || '' },
+          g: state.groups.map(g => ({ id: g.id, name: g.name, color: g.color })),
+          i: state.items.map(it => ({
+            id: it.id,
+            groupId: it.groupId,
+            name: it.name,
+            sku: it.sku || '',
+            unit: it.unit || 'bag',
+          })),
+        };
+        return `${base}#submit=${encodePayload(payload)}`;
+      }
+
+      function applyResponseObject(resp) {
+        if (!resp || !resp.m || !resp.deptId || typeof resp.entries !== 'object') {
+          throw new Error('Invalid response data.');
+        }
+        let dept = state.departments.find(d => d.id === resp.deptId);
+        if (!dept) {
+          dept = { id: resp.deptId, name: resp.deptName || 'Imported Department', leadName: '', email: '' };
+          state.departments.push(dept);
+        }
+        state.submissions[subKey(resp.m, resp.deptId)] = {
+          submittedAt: resp.submittedAt || new Date().toISOString(),
+          note: resp.note || '',
+          entries: resp.entries,
+        };
+        state.activeMonth = resp.m;
+        saveState();
+        return dept.name;
+      }
+
+      // ---------- Analytics ----------
+      function computeMonthStats(month = state.activeMonth) {
+        const submittedDepts = [];
+        const pendingDepts = [];
+        const deptTotals = {};
+        const itemTotals = {};
+        const groupTotals = {};
+        let grandUnits = 0;
+        let grandWeightKg = 0;
+
+        state.items.forEach(it => {
+          itemTotals[it.id] = { qty: 0, weightKg: 0, byDept: {}, weightByDept: {} };
+        });
+        state.groups.forEach(g => {
+          groupTotals[g.id] = { qty: 0, weightKg: 0, byDeptQty: {}, byDeptWeightKg: {} };
+        });
+
+        state.departments.forEach(d => {
+          const sub = state.submissions[subKey(month, d.id)];
+          if (sub) {
+            submittedDepts.push({ dept: d, sub });
+            let dUnits = 0, dWeightKg = 0;
+            state.items.forEach(it => {
+              const q = Math.max(0, Number(sub.entries?.[it.id]) || 0);
+              const wtKg = q * itemWeightPerPackKg(it);
+              dUnits += q; dWeightKg += wtKg;
+
+              itemTotals[it.id].qty += q;
+              itemTotals[it.id].weightKg += wtKg;
+              itemTotals[it.id].byDept[d.id] = q;
+              itemTotals[it.id].weightByDept[d.id] = wtKg;
+
+              const gt = groupTotals[it.groupId];
+              if (gt) {
+                gt.qty += q; gt.weightKg += wtKg;
+                gt.byDeptQty[d.id] = (gt.byDeptQty[d.id] || 0) + q;
+                gt.byDeptWeightKg[d.id] = (gt.byDeptWeightKg[d.id] || 0) + wtKg;
+              }
+            });
+            deptTotals[d.id] = { units: dUnits, weightKg: dWeightKg, submittedAt: sub.submittedAt, note: sub.note || '' };
+            grandUnits += dUnits; grandWeightKg += dWeightKg;
+          } else {
+            pendingDepts.push(d);
+            deptTotals[d.id] = null;
+          }
+        });
+
+        return { submittedDepts, pendingDepts, deptTotals, itemTotals, groupTotals, grandUnits, grandWeightKg };
+      }
+
+      // ---------- Render Root ----------
+      function render() {
+        const app = document.getElementById('app');
+        if (!ui.unlocked) {
+          app.innerHTML = renderAdminLogin();
+          bindAdminLogin();
+        } else {
+          app.innerHTML = renderAdminShell();
+          bindAdminEvents();
+        }
+      }
+
+      function renderAdminLogin() {
+        return `
+          <div class="min-h-screen flex items-center justify-center p-4">
+            <div class="w-full max-w-sm bg-white rounded-3xl border border-slate-200 shadow-xl p-6 sm:p-8 animate-fade-up">
+              <div class="w-12 h-12 rounded-2xl bg-brand-600 text-white flex items-center justify-center shadow-md shadow-brand-500/25 mx-auto mb-4">${Icons.lock}</div>
+              <h1 class="text-xl font-bold text-slate-900 text-center">SalesPulse Admin</h1>
+              <p class="text-sm text-slate-500 text-center mt-1">Enter your password to unlock your private dashboard</p>
+              <form id="login-form" class="mt-6 space-y-4">
+                <div>
+                  <label for="pwd-input" class="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+                  <div class="relative">
+                    <input id="pwd-input" type="password" required autocomplete="current-password" placeholder="Enter password" class="w-full pl-3.5 pr-11 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+                    <button type="button" id="btn-toggle-pwd" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700">${Icons.eye}</button>
+                  </div>
+                </div>
+                <div id="login-err" class="hidden text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"></div>
+                <button type="submit" class="w-full py-2.5 bg-brand-600 text-white text-sm font-semibold rounded-xl hover:bg-brand-700 shadow-sm shadow-brand-500/20 transition">Unlock Admin</button>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      function bindAdminLogin() {
+        const inp = document.getElementById('pwd-input');
+        const toggle = document.getElementById('btn-toggle-pwd');
+        const err = document.getElementById('login-err');
+        if (inp) inp.focus();
+        if (toggle && inp) {
+          toggle.onclick = () => {
+            const hide = inp.type === 'password';
+            inp.type = hide ? 'text' : 'password';
+            toggle.innerHTML = hide ? Icons.eyeOff : Icons.eye;
+          };
+        }
+        document.getElementById('login-form').onsubmit = e => {
+          e.preventDefault();
+          if (inp.value === ADMIN_PASSWORD) {
+            sessionStorage.setItem(UNLOCK_KEY, '1');
+            ui.unlocked = true;
+            render();
+            showToast('Admin unlocked');
+          } else {
+            err.textContent = 'Incorrect password. Please try again.';
+            err.classList.remove('hidden');
+            inp.select();
+          }
+        };
+      }
+
+      function renderAdminShell() {
+        const stats = computeMonthStats();
+        const navItems = [
+          { id: 'dashboard', label: 'Dashboard', icon: Icons.chart },
+          { id: 'items', label: 'Items & Groups', icon: Icons.box, badge: state.items.length },
+          { id: 'departments', label: 'Departments', icon: Icons.users, badge: `${stats.submittedDepts.length}/${state.departments.length}` },
+        ];
+
+        const content =
+          ui.tab === 'dashboard' ? renderDashboard(stats) :
+          ui.tab === 'items' ? renderItemsManager() :
+          renderDepartmentsManager(stats);
+
+        return `
+          <div class="min-h-screen flex flex-col lg:flex-row">
+            <aside class="hidden lg:flex lg:flex-col lg:w-64 bg-white border-r border-slate-200 fixed inset-y-0 left-0 z-30">
+              <div class="p-5 border-b border-slate-100 flex items-center gap-3">
+                <div class="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center shadow-sm shadow-brand-500/30">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18L9 11.25l4.306 4.307a11.95 11.95 0 015.814-5.519l2.74-1.22m0 0l-5.94-2.28m5.94 2.28l-2.28 5.941"/></svg>
+                </div>
+                <div>
+                  <div class="font-bold text-slate-900 leading-tight">SalesPulse</div>
+                  <div class="text-xs text-slate-500">Private Admin</div>
+                </div>
+              </div>
+
+              <nav class="flex-1 p-3 space-y-1">
+                ${navItems.map(n => `
+                  <button data-nav="${n.id}" class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                    ui.tab === n.id ? 'bg-brand-50 text-brand-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }">
+                    <span class="flex items-center gap-3">${n.icon}<span>${n.label}</span></span>
+                    ${n.badge !== undefined ? `<span class="text-xs px-2 py-0.5 rounded-full ${ui.tab === n.id ? 'bg-brand-100 text-brand-700' : 'bg-slate-100 text-slate-500'}">${escapeHtml(n.badge)}</span>` : ''}
+                  </button>
+                `).join('')}
+              </nav>
+
+              <div class="p-4 border-t border-slate-100 space-y-3">
+                <div>
+                  <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Projection Month</label>
+                  <input type="month" id="sidebar-month" value="${escapeHtml(state.activeMonth)}" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+                </div>
+                <button id="btn-backup-modal" class="w-full flex items-center justify-center gap-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200/80 py-2 rounded-xl transition">
+                  ${Icons.download}<span>Backup / Restore</span>
+                </button>
+                <div class="flex items-center justify-between pt-0.5">
+                  ${ADMIN_PASSWORD ? `<button id="btn-lock-admin" class="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900">${Icons.lock}<span>Lock</span></button>` : `<span></span>`}
+                  <button id="btn-reset-demo" class="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-rose-600">${Icons.refresh}<span>Reset Demo</span></button>
+                </div>
+              </div>
+            </aside>
+
+            <header class="lg:hidden sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-brand-600 text-white flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18L9 11.25l4.306 4.307a11.95 11.95 0 015.814-5.519l2.74-1.22m0 0l-5.94-2.28m5.94 2.28l-2.28 5.941"/></svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-bold text-sm text-slate-900 truncate">SalesPulse Admin</div>
+                  <div class="text-[11px] text-slate-500 truncate">${escapeHtml(formatMonth(state.activeMonth))}</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <input type="month" id="mobile-month" value="${escapeHtml(state.activeMonth)}" class="px-2 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg max-w-[132px]" />
+                <button id="btn-mobile-settings" class="p-2 rounded-lg text-slate-600 hover:bg-slate-100" title="Settings">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                </button>
+              </div>
+            </header>
+
+            <main class="flex-1 lg:pl-64 pb-24 lg:pb-10">
+              <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+                ${content}
+              </div>
+            </main>
+
+            <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 safe-bottom">
+              <div class="grid grid-cols-3 pt-1.5">
+                ${navItems.map(n => `
+                  <button data-nav="${n.id}" class="flex flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium transition ${
+                    ui.tab === n.id ? 'text-brand-600' : 'text-slate-500'
+                  }">
+                    ${n.icon}
+                    <span>${n.id === 'items' ? 'Items' : n.label}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </nav>
+          </div>
+        `;
+      }
+
+      // ---------- Tab: Dashboard ----------
+      function renderDashboard(stats) {
+        const subPct = state.departments.length ? Math.round((stats.submittedDepts.length / state.departments.length) * 100) : 0;
+        const grandMT = formatWeightSubMT(stats.grandWeightKg);
+        const byWeight = ui.groupChartMetric === 'weight';
+
+        const groupStats = state.groups.map(g => {
+          const gItems = state.items.filter(it => it.groupId === g.id);
+          const gt = stats.groupTotals[g.id] || { qty: 0, weightKg: 0, byDeptQty: {}, byDeptWeightKg: {} };
+          return { group: g, items: gItems, ...gt };
+        });
+
+        return `
+          <div class="space-y-6 animate-fade-up">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h1 class="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Projection Dashboard</h1>
+                <p class="text-sm text-slate-500 mt-0.5">Aggregated bags/cartons & total weights for <span class="font-medium text-slate-700">${escapeHtml(formatMonth(state.activeMonth))}</span></p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-export-csv" class="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 shadow-sm transition">${Icons.download}<span>Export CSV</span></button>
+                <button data-nav="departments" class="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium bg-brand-600 text-white rounded-xl hover:bg-brand-700 shadow-sm shadow-brand-500/20 transition">${Icons.link}<span>Send Links</span></button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              <div class="bg-white rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/60 to-white p-4 shadow-sm">
+                <div class="flex items-center justify-between text-xs font-semibold text-teal-700"><span>Total Weight</span>${Icons.scale}</div>
+                <div class="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 truncate">${escapeHtml(formatWeightKg(stats.grandWeightKg))}</div>
+                <div class="text-[11px] text-teal-700 font-medium mt-1">${grandMT ? `≈ ${escapeHtml(grandMT)}` : 'Normalized to kg'}</div>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="text-xs font-medium text-slate-500">Total Bags / Cartons</div>
+                <div class="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5">${formatNum(stats.grandUnits)}</div>
+                <div class="text-[11px] text-slate-500 mt-1">From ${stats.submittedDepts.length} submitted dept${stats.submittedDepts.length === 1 ? '' : 's'}</div>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="text-xs font-medium text-slate-500">Categories</div>
+                <div class="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5">${state.groups.length}</div>
+                <div class="text-[11px] text-slate-500 mt-1">${state.items.length} active items</div>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="text-xs font-medium text-slate-500">Responses</div>
+                <div class="flex items-baseline gap-1.5 mt-1.5">
+                  <span class="text-xl sm:text-2xl font-bold text-slate-900">${stats.submittedDepts.length}/${state.departments.length}</span>
+                  <span class="text-xs font-semibold text-brand-600">${subPct}%</span>
+                </div>
+                <div class="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                  <div class="h-full bg-brand-600 rounded-full transition-all duration-300" style="width:${subPct}%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                <div class="flex items-center justify-between gap-2 mb-4">
+                  <h2 class="text-sm font-semibold text-slate-900">Totals by Category</h2>
+                  <div class="inline-flex bg-slate-100 p-0.5 rounded-lg">
+                    <button data-group-metric="weight" class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${byWeight ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">Weight</button>
+                    <button data-group-metric="packs" class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${!byWeight ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">Packs</button>
+                  </div>
+                </div>
+                ${groupStats.length === 0 ? `<p class="text-sm text-slate-400">No categories created yet.</p>` : `
+                  <div class="space-y-4">
+                    ${groupStats.map(gs => {
+                      const pct = byWeight
+                        ? (stats.grandWeightKg > 0 ? Math.round((gs.weightKg / stats.grandWeightKg) * 100) : 0)
+                        : (stats.grandUnits > 0 ? Math.round((gs.qty / stats.grandUnits) * 100) : 0);
+                      const cm = getColorMeta(gs.group.color);
+                      const mt = formatWeightSubMT(gs.weightKg);
+                      return `
+                        <div>
+                          <div class="flex items-start justify-between text-sm mb-1.5 gap-2">
+                            <span class="flex items-center gap-2 font-medium text-slate-800 min-w-0">
+                              <span class="w-2.5 h-2.5 rounded-full ${cm.dot} shrink-0"></span>
+                              <span class="truncate">${escapeHtml(gs.group.name)}</span>
+                              <span class="text-[11px] font-normal text-slate-400 shrink-0">${gs.items.length} items</span>
+                            </span>
+                            <div class="text-right shrink-0">
+                              ${byWeight ? `
+                                <div class="font-bold text-teal-700 whitespace-nowrap">${escapeHtml(formatWeightKg(gs.weightKg))} <span class="text-xs font-normal text-slate-400">(${pct}%)</span></div>
+                                <div class="text-[11px] text-slate-400 whitespace-nowrap">${mt ? `${escapeHtml(mt)} • ` : ''}${formatNum(gs.qty)} packs</div>
+                              ` : `
+                                <div class="font-bold text-slate-900 whitespace-nowrap">${formatNum(gs.qty)} packs <span class="text-xs font-normal text-slate-400">(${pct}%)</span></div>
+                                <div class="text-[11px] text-teal-700 whitespace-nowrap">${escapeHtml(formatWeightKg(gs.weightKg))}${mt ? ` (${escapeHtml(mt)})` : ''}</div>
+                              `}
+                            </div>
+                          </div>
+                          <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%; background:${cm.bar}"></div>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+              </div>
+
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                <div class="flex items-center justify-between mb-4">
+                  <h2 class="text-sm font-semibold text-slate-900">Department Contributions</h2>
+                  <button data-nav="departments" class="text-xs font-medium text-brand-600 hover:text-brand-700">Manage →</button>
+                </div>
+                ${state.departments.length === 0 ? `<p class="text-sm text-slate-400">No departments added yet.</p>` : `
+                  <div class="space-y-3.5">
+                    ${state.departments.map(d => {
+                      const dt = stats.deptTotals[d.id];
+                      const pct = dt && stats.grandWeightKg > 0
+                        ? Math.round((dt.weightKg / stats.grandWeightKg) * 100)
+                        : (dt && stats.grandUnits > 0 ? Math.round((dt.units / stats.grandUnits) * 100) : 0);
+                      return `
+                        <div class="flex items-center justify-between gap-3">
+                          <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2">
+                              <span class="text-sm font-medium text-slate-800 truncate">${escapeHtml(d.name)}</span>
+                              ${dt
+                                ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">Submitted</span>`
+                                : `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 shrink-0">Pending</span>`
+                              }
+                            </div>
+                            ${dt ? `
+                              <div class="w-full h-1.5 bg-slate-100 rounded-full mt-1.5 overflow-hidden">
+                                <div class="h-full bg-teal-500 rounded-full" style="width:${pct}%"></div>
+                              </div>
+                              <div class="text-[11px] text-slate-500 mt-1">${formatNum(dt.units)} bags/cartons (${pct}%)</div>
+                            ` : `<div class="text-xs text-slate-400 mt-0.5">Waiting for projection</div>`}
+                          </div>
+                          <div class="text-right shrink-0">
+                            ${dt
+                              ? `<div class="text-sm font-bold text-teal-700">${escapeHtml(formatWeightKg(dt.weightKg))}</div>${formatWeightSubMT(dt.weightKg) ? `<div class="text-[11px] text-slate-400">${escapeHtml(formatWeightSubMT(dt.weightKg))}</div>` : ''}`
+                              : `<button data-copy-dept="${d.id}" class="text-xs font-medium text-brand-600 hover:underline">Copy link</button>`
+                            }
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 class="text-sm font-semibold text-slate-900">Detailed Monthly Projection</h2>
+                  <p class="text-xs text-slate-500 mt-0.5">Packs entered by departments with automatic weight calculation & category totals</p>
+                </div>
+                <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start sm:self-auto">
+                  <button data-dashview="items" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${ui.dashView === 'items' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">By Item</button>
+                  <button data-dashview="categories" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${ui.dashView === 'categories' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">By Category</button>
+                  <button data-dashview="departments" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${ui.dashView === 'departments' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">Notes</button>
+                </div>
+              </div>
+
+              ${ui.dashView === 'items' ? `
+                <div class="overflow-x-auto scrollbar-thin">
+                  <table class="w-full text-sm text-left min-w-[680px]">
+                    <thead class="bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase tracking-wider border-b border-slate-200">
+                      <tr>
+                        <th class="px-4 py-3 sticky left-0 bg-slate-50 z-10 min-w-[210px] border-r border-slate-100">Item</th>
+                        <th class="px-3 py-3 text-right whitespace-nowrap">Wt / Pack</th>
+                        ${state.departments.map(d => `<th class="px-3 py-3 text-right whitespace-nowrap">${escapeHtml(d.name)}<div class="text-[9px] font-normal normal-case text-slate-400">packs</div></th>`).join('')}
+                        <th class="px-3 py-3 text-right bg-slate-100/80 whitespace-nowrap">Total Packs</th>
+                        <th class="px-4 py-3 text-right bg-teal-50/80 text-teal-800 whitespace-nowrap">Total Weight</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${groupStats.map(gs => {
+                        if (gs.items.length === 0) return '';
+                        const cm = getColorMeta(gs.group.color);
+                        const gMT = formatWeightSubMT(gs.weightKg);
+                        return `
+                          <tr class="bg-slate-50 border-t border-slate-200">
+                            <td colspan="2" class="px-4 py-2.5 sticky left-0 bg-slate-50 z-10 border-r border-slate-100">
+                              <span class="inline-flex items-center gap-2 font-bold text-xs text-slate-800">
+                                <span class="w-2.5 h-2.5 rounded-full ${cm.dot} shrink-0"></span>
+                                <span>${escapeHtml(gs.group.name)}</span>
+                                <span class="font-normal text-slate-400">(${gs.items.length} item${gs.items.length === 1 ? '' : 's'})</span>
+                              </span>
+                            </td>
+                            ${state.departments.map(d => {
+                              const dt = stats.deptTotals[d.id];
+                              if (!dt) return `<td class="px-3 py-2.5 text-right text-xs text-slate-300">—</td>`;
+                              return `<td class="px-3 py-2.5 text-right text-xs font-semibold text-slate-700 whitespace-nowrap">${formatNum(gs.byDeptQty[d.id] || 0)}<div class="text-[10px] font-medium text-teal-700">${escapeHtml(formatWeightKg(gs.byDeptWeightKg[d.id] || 0))}</div></td>`;
+                            }).join('')}
+                            <td class="px-3 py-2.5 text-right text-xs font-bold text-slate-900 bg-slate-100/80 whitespace-nowrap">${formatNum(gs.qty)}</td>
+                            <td class="px-4 py-2.5 text-right text-xs font-bold text-teal-800 bg-teal-50/90 whitespace-nowrap">
+                              ${escapeHtml(formatWeightKg(gs.weightKg))}
+                              ${gMT ? `<div class="text-[10px] font-medium text-teal-600">${escapeHtml(gMT)}</div>` : ''}
+                            </td>
+                          </tr>
+                          ${gs.items.map(it => {
+                            const t = stats.itemTotals[it.id] || { qty: 0, weightKg: 0, byDept: {} };
+                            return `
+                              <tr class="hover:bg-slate-50/70 transition">
+                                <td class="px-4 py-3 sticky left-0 bg-white z-10 border-r border-slate-100">
+                                  <div class="font-medium text-slate-900">${escapeHtml(it.name)}</div>
+                                  <div class="text-[11px] text-slate-400">${escapeHtml(it.sku || 'No SKU')} • ${escapeHtml(it.unit || 'bag')}</div>
+                                </td>
+                                <td class="px-3 py-3 text-right text-xs text-slate-600 whitespace-nowrap">${escapeHtml(formatItemUnitWeight(it))}<div class="text-[10px] text-slate-400">per ${escapeHtml(it.unit || 'bag')}</div></td>
+                                ${state.departments.map(d => {
+                                  if (!stats.deptTotals[d.id]) return `<td class="px-3 py-3 text-right text-slate-300">—</td>`;
+                                  const q = t.byDept[d.id] || 0;
+                                  return `<td class="px-3 py-3 text-right font-medium ${q > 0 ? 'text-slate-700' : 'text-slate-300'} whitespace-nowrap">${formatNum(q)}</td>`;
+                                }).join('')}
+                                <td class="px-3 py-3 text-right font-semibold text-slate-900 bg-slate-50/70 whitespace-nowrap">${formatNum(t.qty)}</td>
+                                <td class="px-4 py-3 text-right font-semibold text-teal-700 bg-teal-50/40 whitespace-nowrap">${escapeHtml(formatWeightKg(t.weightKg))}</td>
+                              </tr>
+                            `;
+                          }).join('')}
+                        `;
+                      }).join('')}
+                      ${state.items.length === 0 ? `<tr><td colspan="${4 + state.departments.length}" class="px-4 py-10 text-center text-slate-400">No items created yet. Go to Items & Groups to add products.</td></tr>` : ''}
+                    </tbody>
+                    ${state.items.length > 0 ? `
+                      <tfoot class="bg-slate-900 text-white text-sm font-semibold">
+                        <tr>
+                          <td colspan="2" class="px-4 py-3.5 sticky left-0 bg-slate-900 z-10 border-r border-slate-800">Grand Total</td>
+                          ${state.departments.map(d => {
+                            const dt = stats.deptTotals[d.id];
+                            return `<td class="px-3 py-3.5 text-right whitespace-nowrap">${dt ? `${formatNum(dt.units)}<div class="text-[10px] font-normal text-teal-300">${escapeHtml(formatWeightKg(dt.weightKg))}</div>` : '—'}</td>`;
+                          }).join('')}
+                          <td class="px-3 py-3.5 text-right whitespace-nowrap">${formatNum(stats.grandUnits)}</td>
+                          <td class="px-4 py-3.5 text-right text-teal-300 whitespace-nowrap">
+                            ${escapeHtml(formatWeightKg(stats.grandWeightKg))}
+                            ${grandMT ? `<div class="text-[10px] font-normal text-teal-200/80">${escapeHtml(grandMT)}</div>` : ''}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    ` : ''}
+                  </table>
+                </div>
+              ` : ui.dashView === 'categories' ? `
+                <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                  ${groupStats.map(gs => {
+                    const cm = getColorMeta(gs.group.color);
+                    const gMT = formatWeightSubMT(gs.weightKg);
+                    return `
+                      <div class="rounded-2xl border border-slate-200 overflow-hidden">
+                        <div class="px-4 py-3 bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2">
+                          <span class="flex items-center gap-2 font-semibold text-sm text-slate-900"><span class="w-2.5 h-2.5 rounded-full ${cm.dot}"></span>${escapeHtml(gs.group.name)}</span>
+                          <span class="text-xs text-slate-500">${gs.items.length} item${gs.items.length === 1 ? '' : 's'}</span>
+                        </div>
+                        <div class="grid grid-cols-2 divide-x divide-slate-100 border-b border-slate-100 text-center">
+                          <div class="p-3 bg-teal-50/50">
+                            <div class="text-[10px] font-semibold uppercase tracking-wide text-teal-700">Total Weight</div>
+                            <div class="text-base font-bold text-teal-900 mt-0.5">${escapeHtml(formatWeightKg(gs.weightKg))}</div>
+                            ${gMT ? `<div class="text-[10px] text-teal-600">${escapeHtml(gMT)}</div>` : ''}
+                          </div>
+                          <div class="p-3">
+                            <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Total Packs</div>
+                            <div class="text-base font-bold text-slate-900 mt-0.5">${formatNum(gs.qty)}</div>
+                          </div>
+                        </div>
+                        <div class="divide-y divide-slate-100">
+                          ${gs.items.map(it => {
+                            const t = stats.itemTotals[it.id] || { qty: 0, weightKg: 0 };
+                            return `
+                              <div class="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                                <div class="min-w-0">
+                                  <div class="font-medium text-slate-800 truncate">${escapeHtml(it.name)}</div>
+                                  <div class="text-[11px] text-slate-400">${formatNum(t.qty)} ${escapeHtml(pluralizeUnit(it.unit, t.qty))} × ${escapeHtml(formatItemUnitWeight(it))}</div>
+                                </div>
+                                <div class="font-semibold text-teal-700 shrink-0">${escapeHtml(formatWeightKg(t.weightKg))}</div>
+                              </div>
+                            `;
+                          }).join('')}
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : `
+                <div class="divide-y divide-slate-100">
+                  ${state.departments.map(d => {
+                    const dt = stats.deptTotals[d.id];
+                    return `
+                      <div class="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                        <div>
+                          <div class="flex items-center gap-2 flex-wrap">
+                            <span class="font-semibold text-sm text-slate-900">${escapeHtml(d.name)}</span>
+                            ${dt
+                              ? `<span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Submitted ${escapeHtml(formatDateShort(dt.submittedAt))}</span>`
+                              : `<span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">Pending</span>`
+                            }
+                          </div>
+                          ${d.leadName ? `<div class="text-xs text-slate-500 mt-0.5">Lead: ${escapeHtml(d.leadName)}</div>` : ''}
+                          ${dt?.note ? `<p class="text-sm text-slate-700 mt-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">“${escapeHtml(dt.note)}”</p>` : dt ? `<p class="text-xs text-slate-400 mt-1.5">No additional note provided.</p>` : ''}
+                        </div>
+                        <div class="sm:text-right shrink-0">
+                          ${dt ? `<div class="font-bold text-teal-700">${escapeHtml(formatWeightKg(dt.weightKg))}</div><div class="text-xs text-slate-500">${formatNum(dt.units)} packs</div>` : ''}
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+        `;
+      }
+
+      // ---------- Tab: Items & Groups ----------
+      function renderItemsManager() {
+        const q = ui.itemSearch.trim().toLowerCase();
+        const filteredGroups = state.groups.filter(g => ui.itemGroupFilter === 'all' || g.id === ui.itemGroupFilter);
+
+        return `
+          <div class="space-y-6 animate-fade-up">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h1 class="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Items & Groups</h1>
+                <p class="text-sm text-slate-500 mt-0.5">Define pack unit (bag/carton) and weight per pack — weights stay private to admin</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="btn-add-group" class="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 shadow-sm transition">${Icons.folder}<span>New Group</span></button>
+                <button id="btn-add-item" class="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-brand-600 text-white rounded-xl hover:bg-brand-700 shadow-sm shadow-brand-500/20 transition">${Icons.plus}<span>Add Item</span></button>
+              </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-3">
+              <div class="relative flex-1">
+                <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">${Icons.search}</span>
+                <input id="item-search" type="text" value="${escapeHtml(ui.itemSearch)}" placeholder="Search item name or SKU..." class="w-full pl-10 pr-4 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 shadow-sm" />
+              </div>
+              <select id="item-group-filter" class="px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 shadow-sm">
+                <option value="all" ${ui.itemGroupFilter === 'all' ? 'selected' : ''}>All Groups (${state.groups.length})</option>
+                ${state.groups.map(g => `<option value="${g.id}" ${ui.itemGroupFilter === g.id ? 'selected' : ''}>${escapeHtml(g.name)}</option>`).join('')}
+              </select>
+            </div>
+
+            ${state.groups.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">${Icons.folder}</div>
+                <h3 class="font-semibold text-slate-800">No groups yet</h3>
+                <p class="text-sm text-slate-500 mt-1">Create a category like “Grains & Staples” or “Cooking Oil” to organize your items.</p>
+                <button id="btn-empty-group" class="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-brand-600 text-white rounded-xl hover:bg-brand-700">${Icons.plus}Create First Group</button>
+              </div>
+            ` : `
+              <div class="space-y-4">
+                ${filteredGroups.map(g => {
+                  const cm = getColorMeta(g.color);
+                  const allGroupItems = state.items.filter(it => it.groupId === g.id);
+                  const items = q
+                    ? allGroupItems.filter(it => it.name.toLowerCase().includes(q) || (it.sku || '').toLowerCase().includes(q))
+                    : allGroupItems;
+                  if (q && items.length === 0) return '';
+                  const isCollapsed = !!ui.collapsedGroups[g.id] && !q;
+
+                  return `
+                    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                      <div class="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2">
+                        <button data-toggle-group="${g.id}" class="flex items-center gap-2.5 min-w-0 text-left flex-1">
+                          <span class="w-3 h-3 rounded-full ${cm.dot} shrink-0"></span>
+                          <span class="font-semibold text-slate-900 truncate">${escapeHtml(g.name)}</span>
+                          <span class="text-xs font-medium px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 shrink-0">${allGroupItems.length}</span>
+                          <span class="text-slate-400 transition-transform ${isCollapsed ? '-rotate-90' : ''}">${Icons.chevronDown}</span>
+                        </button>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button data-add-item-in="${g.id}" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-brand-600 hover:bg-brand-50 rounded-lg transition">${Icons.plus}<span class="hidden sm:inline">Add</span></button>
+                          <button data-edit-group="${g.id}" class="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 rounded-lg transition">${Icons.edit}</button>
+                          <button data-del-group="${g.id}" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition">${Icons.trash}</button>
+                        </div>
+                      </div>
+
+                      ${!isCollapsed ? (items.length === 0 ? `
+                        <div class="px-5 py-6 text-center text-sm text-slate-400">No items in this group yet. <button data-add-item-in="${g.id}" class="text-brand-600 font-medium hover:underline">Add an item</button></div>
+                      ` : `
+                        <div class="divide-y divide-slate-100">
+                          ${items.map(it => `
+                            <div class="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/60 transition">
+                              <div class="min-w-0 flex-1">
+                                <div class="font-medium text-sm text-slate-900 truncate">${escapeHtml(it.name)}</div>
+                                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 mt-1">
+                                  <span>${it.sku ? `SKU: ${escapeHtml(it.sku)}` : 'No SKU'}</span>
+                                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 font-medium text-[11px]">${escapeHtml(formatItemUnitWeight(it))} / ${escapeHtml(it.unit || 'bag')}</span>
+                                </div>
+                              </div>
+                              <div class="flex items-center gap-0.5 shrink-0">
+                                <button data-edit-item="${it.id}" class="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition">${Icons.edit}</button>
+                                <button data-del-item="${it.id}" class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition">${Icons.trash}</button>
+                              </div>
+                            </div>
+                          `).join('')}
+                        </div>
+                      `) : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      // ---------- Tab: Departments & Links ----------
+      function renderDepartmentsManager(stats) {
+        const resolvedUrl = getResolvedFormUrl();
+        const needsHost = isLocalFormUrl(resolvedUrl);
+
+        return `
+          <div class="space-y-6 animate-fade-up">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h1 class="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Sales Departments</h1>
+                <p class="text-sm text-slate-500 mt-0.5">Generate links to your public <code class="text-xs bg-slate-200/70 px-1 rounded">index.html</code> for <span class="font-medium text-slate-700">${escapeHtml(formatMonth(state.activeMonth))}</span></p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-import-response" class="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 shadow-sm transition">${Icons.upload}<span>Import Response</span></button>
+                <button id="btn-add-dept" class="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-brand-600 text-white rounded-xl hover:bg-brand-700 shadow-sm shadow-brand-500/20 transition">${Icons.plus}<span>Add Department</span></button>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border ${needsHost ? 'border-amber-300 ring-1 ring-amber-200' : 'border-slate-200'} p-4 sm:p-5 shadow-sm space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <div class="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                    ${Icons.link}<span>Public Sales Form Link (<code class="text-xs font-mono bg-slate-100 px-1 rounded">index.html</code>)</span>
+                  </div>
+                  <p class="text-xs text-slate-500 mt-0.5">
+                    ${needsHost
+                      ? 'Upload only <span class="font-semibold text-slate-700">index.html</span> to Netlify Drop / GitHub Pages, then paste its https:// link below.'
+                      : 'All department links below point to this public form (no dashboard code is inside it).'}
+                  </p>
+                </div>
+                ${needsHost ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">Action needed</span>` : `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">Ready</span>`}
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input id="input-form-url" type="url" value="${escapeHtml(state.formBaseUrl || '')}" placeholder="https://your-site.netlify.app/index.html" class="sm:col-span-2 px-3.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+                <input id="input-reply-email" type="email" value="${escapeHtml(state.replyEmail || '')}" placeholder="Your reply email (optional)" class="px-3.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+              </div>
+            </div>
+
+            ${state.departments.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">${Icons.users}</div>
+                <h3 class="font-semibold text-slate-800">No departments yet</h3>
+                <p class="text-sm text-slate-500 mt-1">Add your sales departments to generate their monthly projection links.</p>
+                <button id="btn-empty-dept" class="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-brand-600 text-white rounded-xl hover:bg-brand-700">${Icons.plus}Add First Department</button>
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${state.departments.map(d => {
+                  const dt = stats.deptTotals[d.id];
+                  return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col gap-4">
+                      <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-2 flex-wrap">
+                            <h3 class="font-semibold text-slate-900 text-base truncate">${escapeHtml(d.name)}</h3>
+                            ${dt
+                              ? `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Submitted</span>`
+                              : `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">Pending</span>`
+                            }
+                          </div>
+                          <div class="text-xs text-slate-500 mt-1 space-y-0.5">
+                            ${d.leadName ? `<div>Lead: <span class="text-slate-700 font-medium">${escapeHtml(d.leadName)}</span></div>` : ''}
+                            ${d.email ? `<div class="truncate">${escapeHtml(d.email)}</div>` : ''}
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-0.5 shrink-0">
+                          <button data-edit-dept="${d.id}" class="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition">${Icons.edit}</button>
+                          <button data-del-dept="${d.id}" class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition">${Icons.trash}</button>
+                        </div>
+                      </div>
+
+                      <div class="bg-slate-50 rounded-xl px-3.5 py-2.5 flex items-center justify-between text-xs border border-slate-100">
+                        ${dt ? `
+                          <div>
+                            <div class="text-sm font-bold text-teal-700">${escapeHtml(formatWeightKg(dt.weightKg))}</div>
+                            <div class="text-slate-500 mt-0.5">${formatNum(dt.units)} bags/cartons</div>
+                          </div>
+                          <div class="text-right">
+                            <div class="text-slate-400">${escapeHtml(formatDateShort(dt.submittedAt))}</div>
+                            <button data-clear-sub="${d.id}" class="text-rose-600 hover:underline font-medium mt-0.5">Clear</button>
+                          </div>
+                        ` : `
+                          <span class="text-slate-500">No projection received for ${escapeHtml(formatMonth(state.activeMonth))}</span>
+                        `}
+                      </div>
+
+                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                        <button data-copy-dept="${d.id}" class="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700 transition">${Icons.copy}<span>Copy</span></button>
+                        <button data-share-dept="${d.id}" class="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50 transition">${Icons.share}<span>Share</span></button>
+                        <button data-manual-dept="${d.id}" class="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50 transition">${Icons.edit}<span>Enter</span></button>
+                        <button data-preview-dept="${d.id}" class="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50 transition">${Icons.external}<span>Preview</span></button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      // ---------- Modals ----------
+      function showGroupModal(group = null) {
+        const isEdit = !!group;
+        let selectedColor = group ? group.color : GROUP_COLORS[state.groups.length % GROUP_COLORS.length].id;
+
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="font-bold text-slate-900">${isEdit ? 'Edit Category / Group' : 'Create Category / Group'}</h3>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <form id="group-form" class="p-5 space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Category / Group Name *</label>
+              <input id="gf-name" type="text" required value="${escapeHtml(group?.name || '')}" placeholder="e.g., Grains & Staples, Cooking Oil" class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-2">Color Label</label>
+              <div class="flex items-center gap-2.5">
+                ${GROUP_COLORS.map(c => `<button type="button" data-pick-color="${c.id}" class="w-8 h-8 rounded-full ${c.dot} ring-offset-2 transition ${selectedColor === c.id ? 'ring-2 ring-slate-900 scale-110' : 'opacity-70 hover:opacity-100'}"></button>`).join('')}
+              </div>
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-2">
+              <button type="button" data-close-modal class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
+              <button type="submit" class="px-5 py-2 text-sm font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700">${isEdit ? 'Save Changes' : 'Create Group'}</button>
+            </div>
+          </form>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelectorAll('[data-pick-color]').forEach(b => {
+            b.onclick = () => {
+              selectedColor = b.dataset.pickColor;
+              panel.querySelectorAll('[data-pick-color]').forEach(x => {
+                x.classList.toggle('ring-2', x.dataset.pickColor === selectedColor);
+                x.classList.toggle('ring-slate-900', x.dataset.pickColor === selectedColor);
+                x.classList.toggle('scale-110', x.dataset.pickColor === selectedColor);
+                x.classList.toggle('opacity-70', x.dataset.pickColor !== selectedColor);
+              });
+            };
+          });
+          panel.querySelector('#gf-name').focus();
+          panel.querySelector('#group-form').onsubmit = e => {
+            e.preventDefault();
+            const name = panel.querySelector('#gf-name').value.trim();
+            if (!name) return;
+            if (isEdit) { group.name = name; group.color = selectedColor; showToast('Group updated'); }
+            else { state.groups.push({ id: uid('grp'), name, color: selectedColor }); showToast('Group created'); }
+            saveState(); closeModal(); render();
+          };
+        });
+      }
+
+      function showItemModal(item = null, preselectGroupId = null) {
+        if (state.groups.length === 0) {
+          showToast('Create a group first before adding items.', 'info');
+          showGroupModal();
+          return;
+        }
+        const isEdit = !!item;
+        const gId = item ? item.groupId : (preselectGroupId || state.groups[0].id);
+        const wu = item?.weightUnit || 'kg';
+
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="font-bold text-slate-900">${isEdit ? 'Edit Item' : 'Add New Item'}</h3>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <form id="item-form" class="p-5 space-y-4 overflow-y-auto">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Item Name *</label>
+              <input id="if-name" type="text" required value="${escapeHtml(item?.name || '')}" placeholder="e.g., Premium Basmati Rice" class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Category / Group *</label>
+              <select id="if-group" required class="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500">
+                ${state.groups.map(g => `<option value="${g.id}" ${g.id === gId ? 'selected' : ''}>${escapeHtml(g.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="bg-teal-50/70 border border-teal-200 rounded-2xl p-3.5 space-y-3">
+              <div class="text-xs font-semibold text-teal-800 flex items-center gap-1.5">${Icons.scale}<span>Two-Quantity Setup (Pack & Weight)</span></div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-700 mb-1">Pack Type *</label>
+                  <input id="if-unit" type="text" list="pack-unit-options" required value="${escapeHtml(item?.unit || 'bag')}" placeholder="bag, carton..." class="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500" />
+                  <datalist id="pack-unit-options">
+                    <option value="bag"></option><option value="carton"></option><option value="box"></option><option value="sack"></option>
+                    <option value="crate"></option><option value="bundle"></option><option value="tin"></option><option value="pcs"></option>
+                  </datalist>
+                </div>
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-700 mb-1">Weight per Pack *</label>
+                  <input id="if-weight" type="number" min="0" step="0.001" required value="${item ? escapeHtml(item.weightPerUnit) : ''}" placeholder="e.g., 25" class="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-700 mb-1">Weight Unit</label>
+                  <select id="if-wunit" class="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500">
+                    ${Object.entries(WEIGHT_UNITS).map(([code, meta]) => `<option value="${code}" ${wu === code ? 'selected' : ''}>${escapeHtml(meta.label)}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+              <p class="text-[11px] text-teal-800/80">Sales reps only see & enter the number of packs. Weight is only calculated here in admin.html.</p>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">SKU / Code <span class="font-normal text-slate-400">(optional)</span></label>
+              <input id="if-sku" type="text" value="${escapeHtml(item?.sku || '')}" placeholder="e.g., GR-BR25" class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-2">
+              <button type="button" data-close-modal class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
+              <button type="submit" class="px-5 py-2 text-sm font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700">${isEdit ? 'Save Item' : 'Add Item'}</button>
+            </div>
+          </form>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#if-name').focus();
+          panel.querySelector('#item-form').onsubmit = e => {
+            e.preventDefault();
+            const name = panel.querySelector('#if-name').value.trim();
+            const groupId = panel.querySelector('#if-group').value;
+            const unit = panel.querySelector('#if-unit').value.trim() || 'bag';
+            const weightPerUnit = Math.max(0, Number(panel.querySelector('#if-weight').value) || 0);
+            const weightUnit = panel.querySelector('#if-wunit').value || 'kg';
+            const sku = panel.querySelector('#if-sku').value.trim();
+            if (!name) return;
+            if (isEdit) { Object.assign(item, { name, groupId, unit, weightPerUnit, weightUnit, sku }); showToast('Item updated'); }
+            else { state.items.push({ id: uid('itm'), groupId, name, sku, unit, weightPerUnit, weightUnit }); showToast('Item added'); }
+            saveState(); closeModal(); render();
+          };
+        });
+      }
+
+      function showDeptModal(dept = null) {
+        const isEdit = !!dept;
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="font-bold text-slate-900">${isEdit ? 'Edit Department' : 'Add Sales Department'}</h3>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <form id="dept-form" class="p-5 space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Department Name *</label>
+              <input id="df-name" type="text" required value="${escapeHtml(dept?.name || '')}" placeholder="e.g., Central Region Sales" class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Department Lead <span class="font-normal text-slate-400">(optional)</span></label>
+              <input id="df-lead" type="text" value="${escapeHtml(dept?.leadName || '')}" placeholder="e.g., Kiran Shrestha" class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Email <span class="font-normal text-slate-400">(optional)</span></label>
+              <input id="df-email" type="email" value="${escapeHtml(dept?.email || '')}" placeholder="team@company.com" class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-2">
+              <button type="button" data-close-modal class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
+              <button type="submit" class="px-5 py-2 text-sm font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700">${isEdit ? 'Save Changes' : 'Add Department'}</button>
+            </div>
+          </form>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#df-name').focus();
+          panel.querySelector('#dept-form').onsubmit = e => {
+            e.preventDefault();
+            const name = panel.querySelector('#df-name').value.trim();
+            const leadName = panel.querySelector('#df-lead').value.trim();
+            const email = panel.querySelector('#df-email').value.trim();
+            if (!name) return;
+            if (isEdit) { Object.assign(dept, { name, leadName, email }); showToast('Department updated'); }
+            else { state.departments.push({ id: uid('dept'), name, leadName, email }); showToast('Department added'); }
+            saveState(); closeModal(); render();
+          };
+        });
+      }
+
+      function showManualEntryModal(dept) {
+        const existing = state.submissions[subKey(state.activeMonth, dept.id)];
+        const entries = existing ? { ...existing.entries } : {};
+
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <div>
+              <h3 class="font-bold text-slate-900">Enter / Edit Projection</h3>
+              <p class="text-xs text-slate-500">${escapeHtml(dept.name)} • ${escapeHtml(formatMonth(state.activeMonth))}</p>
+            </div>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <form id="manual-form" class="p-5 space-y-4 overflow-y-auto">
+            ${state.groups.map(g => {
+              const gItems = state.items.filter(it => it.groupId === g.id);
+              if (gItems.length === 0) return '';
+              const cm = getColorMeta(g.color);
+              return `
+                <div class="space-y-2">
+                  <div class="flex items-center gap-2 text-xs font-bold text-slate-700"><span class="w-2 h-2 rounded-full ${cm.dot}"></span>${escapeHtml(g.name)}</div>
+                  ${gItems.map(it => `
+                    <div class="flex items-center justify-between gap-3 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2">
+                      <div class="min-w-0">
+                        <div class="text-sm font-medium text-slate-800 truncate">${escapeHtml(it.name)}</div>
+                        <div class="text-[11px] text-slate-400">${escapeHtml(formatItemUnitWeight(it))} / ${escapeHtml(it.unit || 'bag')}</div>
+                      </div>
+                      <input type="number" min="0" step="1" data-manual-item="${it.id}" value="${entries[it.id] ?? ''}" placeholder="0" class="w-20 px-2.5 py-1.5 text-right text-sm font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500" />
+                    </div>
+                  `).join('')}
+                </div>
+              `;
+            }).join('')}
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Note <span class="font-normal text-slate-400">(optional)</span></label>
+              <textarea id="manual-note" rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">${escapeHtml(existing?.note || '')}</textarea>
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <button type="button" data-close-modal class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
+              <button type="submit" class="px-5 py-2 text-sm font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700">Save Projection</button>
+            </div>
+          </form>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#manual-form').onsubmit = e => {
+            e.preventDefault();
+            const clean = {};
+            state.items.forEach(it => {
+              const el = panel.querySelector(`[data-manual-item="${it.id}"]`);
+              clean[it.id] = Math.max(0, Math.floor(Number(el?.value) || 0));
+            });
+            state.submissions[subKey(state.activeMonth, dept.id)] = {
+              submittedAt: new Date().toISOString(),
+              note: panel.querySelector('#manual-note').value.trim(),
+              entries: clean,
+            };
+            saveState(); closeModal(); render();
+            showToast(`Saved projection for ${dept.name}`);
+          };
+        });
+      }
+
+      function showShareModal(dept) {
+        const link = buildDepartmentLink(dept);
+        const msg = `Hi${dept.leadName ? ' ' + dept.leadName : ''}, please submit the monthly sales projection (number of bags/cartons) for ${dept.name} (${formatMonth(state.activeMonth)}) using this link:\n\n${link}`;
+        const mailto = `mailto:${encodeURIComponent(dept.email || '')}?subject=${encodeURIComponent(`Monthly Sales Projection — ${formatMonth(state.activeMonth)} (${dept.name})`)}&body=${encodeURIComponent(msg)}`;
+        const whatsapp = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <div>
+              <h3 class="font-bold text-slate-900">Share Projection Link</h3>
+              <p class="text-xs text-slate-500">${escapeHtml(dept.name)} • ${escapeHtml(formatMonth(state.activeMonth))}</p>
+            </div>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <div class="p-5 space-y-4">
+            ${isLocalFormUrl(getResolvedFormUrl()) ? `
+              <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3.5 py-2.5 text-xs">
+                <strong>Note:</strong> Your form link is currently local (or empty). Host <code class="font-mono">index.html</code> online and paste its https:// link in Departments before sending to phones.
+              </div>
+            ` : ''}
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Unique Link for ${escapeHtml(dept.name)}</label>
+              <div class="flex gap-2">
+                <input readonly value="${escapeHtml(link)}" class="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-600" />
+                <button id="btn-modal-copy" class="px-3.5 py-2 text-xs font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700 shrink-0">Copy</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 ${navigator.share ? 'sm:grid-cols-3' : ''} gap-2">
+              <a href="${whatsapp}" target="_blank" rel="noopener" class="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700">WhatsApp</a>
+              <a href="${mailto}" class="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold bg-slate-800 text-white rounded-xl hover:bg-slate-900">Email</a>
+              ${navigator.share ? `<button id="btn-native-share" class="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50">More Apps</button>` : ''}
+            </div>
+          </div>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#btn-modal-copy').onclick = () => copyText(link, 'Department link copied!');
+          const ns = panel.querySelector('#btn-native-share');
+          if (ns) ns.onclick = () => navigator.share({ title: `${dept.name} Sales Projection`, text: msg, url: link }).catch(() => {});
+        });
+      }
+
+      function showImportModal() {
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="font-bold text-slate-900">Import Department Response</h3>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <form id="import-form" class="p-5 space-y-4">
+            <p class="text-xs text-slate-500 leading-relaxed">Paste the return code (<code class="bg-slate-100 px-1 rounded">PROJ-RESP:...</code>) — you can even paste the <strong>entire WhatsApp message or email</strong> and it will find the code automatically.</p>
+            <textarea id="import-text" rows="5" required placeholder="Paste WhatsApp message or PROJ-RESP:eyJ..." class="w-full px-3.5 py-2.5 text-xs font-mono border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500"></textarea>
+            <div id="import-err" class="hidden text-xs text-rose-600 font-medium"></div>
+            <div class="flex items-center justify-end gap-2">
+              <button type="button" data-close-modal class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
+              <button type="submit" class="px-5 py-2 text-sm font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700">Import Projection</button>
+            </div>
+          </form>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#import-text').focus();
+          panel.querySelector('#import-form').onsubmit = e => {
+            e.preventDefault();
+            const raw = panel.querySelector('#import-text').value.trim();
+            const errEl = panel.querySelector('#import-err');
+            try {
+              const match = raw.match(/PROJ-RESP:([A-Za-z0-9\-_]+)/);
+              const token = match ? match[1] : raw;
+              const obj = decodePayload(token);
+              const deptName = applyResponseObject(obj);
+              closeModal();
+              showToast(`Imported projection from ${deptName}!`);
+              ui.tab = 'dashboard';
+              render();
+            } catch (err) {
+              errEl.textContent = 'Could not find a valid PROJ-RESP code. Make sure you copied the full message or code.';
+              errEl.classList.remove('hidden');
+            }
+          };
+        });
+      }
+
+      function showBackupModal() {
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="font-bold text-slate-900">Backup & Restore</h3>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <div class="p-5 space-y-4">
+            <p class="text-xs text-slate-500 leading-relaxed">Save a backup file of all your groups, items, weights, departments, and monthly projections (useful for moving your data between devices).</p>
+            <button id="btn-dl-backup" class="w-full inline-flex items-center justify-center gap-2 py-2.5 text-sm font-semibold bg-brand-600 text-white rounded-xl hover:bg-brand-700">${Icons.download}<span>Download Backup (.json)</span></button>
+            <div class="border-t border-slate-100 pt-4">
+              <label class="block text-xs font-semibold text-slate-700 mb-2">Restore from Backup File</label>
+              <input id="input-restore-file" type="file" accept=".json,application/json" class="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200" />
+            </div>
+          </div>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#btn-dl-backup').onclick = () => {
+            const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `salespulse-backup-${new Date().toISOString().slice(0, 10)}.json`;
+            document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+            showToast('Backup downloaded!');
+          };
+          panel.querySelector('#input-restore-file').onchange = e => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              try {
+                const parsed = JSON.parse(reader.result);
+                if (!parsed || !Array.isArray(parsed.groups) || !Array.isArray(parsed.items) || !Array.isArray(parsed.departments)) {
+                  throw new Error('Invalid');
+                }
+                parsed.submissions = parsed.submissions || {};
+                parsed.items.forEach(it => { delete it.price; });
+                delete parsed.currency;
+                state = parsed;
+                saveState();
+                closeModal();
+                render();
+                showToast('Backup restored successfully!');
+              } catch {
+                showToast('Invalid backup file.', 'error');
+              }
+            };
+            reader.readAsText(file);
+          };
+        });
+      }
+
+      function showSettingsModal() {
+        openModal(`
+          <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="font-bold text-slate-900">Settings</h3>
+            <button data-close-modal class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">${Icons.x}</button>
+          </div>
+          <div class="p-5 space-y-3">
+            <button id="modal-backup" class="w-full inline-flex items-center justify-center gap-2 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-xl hover:bg-slate-200">${Icons.download}<span>Backup / Restore</span></button>
+            ${ADMIN_PASSWORD ? `<button id="modal-lock-admin" class="w-full inline-flex items-center justify-center gap-2 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50">${Icons.lock}<span>Lock Dashboard</span></button>` : ''}
+            <button id="modal-reset-demo" class="w-full py-2.5 text-sm font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-xl hover:bg-rose-100">Reset to Sample Data</button>
+          </div>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#modal-backup').onclick = () => { closeModal(); showBackupModal(); };
+          const lb = panel.querySelector('#modal-lock-admin');
+          if (lb) lb.onclick = () => { closeModal(); lockAdmin(); };
+          panel.querySelector('#modal-reset-demo').onclick = () => {
+            if (confirm('Reset all items, departments, and submissions to sample data?')) {
+              state = createDemoState(); saveState(); closeModal(); render(); showToast('Sample data restored', 'info');
+            }
+          };
+        });
+      }
+
+      function confirmAction(title, message, confirmLabel, onConfirm) {
+        openModal(`
+          <div class="p-5 border-b border-slate-100"><h3 class="font-bold text-slate-900">${escapeHtml(title)}</h3></div>
+          <div class="p-5">
+            <p class="text-sm text-slate-600">${escapeHtml(message)}</p>
+            <div class="flex items-center justify-end gap-2 mt-5">
+              <button data-close-modal class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
+              <button id="btn-confirm-yes" class="px-4 py-2 text-sm font-semibold bg-rose-600 text-white rounded-xl hover:bg-rose-700">${escapeHtml(confirmLabel)}</button>
+            </div>
+          </div>
+        `, panel => {
+          panel.querySelectorAll('[data-close-modal]').forEach(b => b.onclick = closeModal);
+          panel.querySelector('#btn-confirm-yes').onclick = () => { closeModal(); onConfirm(); };
+        });
+      }
+
+      // ---------- CSV Export (Packs & Weight only) ----------
+      function exportCsv() {
+        const stats = computeMonthStats();
+        const csvEsc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const deptCols = [];
+        state.departments.forEach(d => {
+          deptCols.push(`${d.name} (Packs)`);
+          deptCols.push(`${d.name} (Weight kg)`);
+        });
+        const header = ['Month', 'Category', 'Row Type', 'Item', 'SKU', 'Pack Unit', 'Weight per Pack', 'Weight Unit', ...deptCols, 'Total Packs', 'Total Weight (kg)'];
+        const rows = [header.map(csvEsc).join(',')];
+
+        state.groups.forEach(g => {
+          const gItems = state.items.filter(it => it.groupId === g.id);
+          if (gItems.length === 0) return;
+
+          gItems.forEach(it => {
+            const t = stats.itemTotals[it.id] || { qty: 0, weightKg: 0, byDept: {}, weightByDept: {} };
+            const dVals = [];
+            state.departments.forEach(d => {
+              if (stats.deptTotals[d.id]) { dVals.push(t.byDept[d.id] || 0); dVals.push(Number((t.weightByDept[d.id] || 0).toFixed(2))); }
+              else { dVals.push('', ''); }
+            });
+            rows.push([state.activeMonth, g.name, 'Item', it.name, it.sku || '', it.unit || 'bag', it.weightPerUnit || 0, it.weightUnit || 'kg', ...dVals, t.qty, Number(t.weightKg.toFixed(2))].map(csvEsc).join(','));
+          });
+
+          const gt = stats.groupTotals[g.id] || { qty: 0, weightKg: 0, byDeptQty: {}, byDeptWeightKg: {} };
+          const gdVals = [];
+          state.departments.forEach(d => {
+            if (stats.deptTotals[d.id]) { gdVals.push(gt.byDeptQty[d.id] || 0); gdVals.push(Number((gt.byDeptWeightKg[d.id] || 0).toFixed(2))); }
+            else { gdVals.push('', ''); }
+          });
+          rows.push([state.activeMonth, g.name, 'Category Total', `${g.name} Subtotal`, '', '', '', 'kg', ...gdVals, gt.qty, Number(gt.weightKg.toFixed(2))].map(csvEsc).join(','));
+        });
+
+        const grandDVals = [];
+        state.departments.forEach(d => {
+          const dt = stats.deptTotals[d.id];
+          if (dt) { grandDVals.push(dt.units); grandDVals.push(Number(dt.weightKg.toFixed(2))); }
+          else { grandDVals.push('', ''); }
+        });
+        rows.push([state.activeMonth, 'ALL', 'Grand Total', 'Grand Total', '', '', '', 'kg', ...grandDVals, stats.grandUnits, Number(stats.grandWeightKg.toFixed(2))].map(csvEsc).join(','));
+
+        const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `sales-projection-with-weight-${state.activeMonth}.csv`;
+        document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+        showToast('CSV exported with packs & weights!');
+      }
+
+      // ---------- Bind Events ----------
+      function bindAdminEvents() {
+        document.querySelectorAll('[data-nav]').forEach(btn => {
+          btn.onclick = () => { ui.tab = btn.dataset.nav; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+        });
+
+        [document.getElementById('sidebar-month'), document.getElementById('mobile-month')].forEach(el => {
+          if (el) el.onchange = () => { if (el.value) { state.activeMonth = el.value; saveState(); render(); } };
+        });
+
+        const backupBtn = document.getElementById('btn-backup-modal');
+        if (backupBtn) backupBtn.onclick = showBackupModal;
+
+        const lockBtn = document.getElementById('btn-lock-admin');
+        if (lockBtn) lockBtn.onclick = lockAdmin;
+
+        const resetBtn = document.getElementById('btn-reset-demo');
+        if (resetBtn) resetBtn.onclick = () => confirmAction(
+          'Reset Sample Data?',
+          'This will replace your current categories, items, departments, and submissions with the starter sample data.',
+          'Reset Data',
+          () => { state = createDemoState(); saveState(); render(); showToast('Sample data restored', 'info'); }
+        );
+
+        const ms = document.getElementById('btn-mobile-settings');
+        if (ms) ms.onclick = showSettingsModal;
+
+        const csvBtn = document.getElementById('btn-export-csv');
+        if (csvBtn) csvBtn.onclick = exportCsv;
+        document.querySelectorAll('[data-dashview]').forEach(b => { b.onclick = () => { ui.dashView = b.dataset.dashview; render(); }; });
+        document.querySelectorAll('[data-group-metric]').forEach(b => { b.onclick = () => { ui.groupChartMetric = b.dataset.groupMetric; render(); }; });
+
+        const addGrp = document.getElementById('btn-add-group');
+        const emptyGrp = document.getElementById('btn-empty-group');
+        if (addGrp) addGrp.onclick = () => showGroupModal();
+        if (emptyGrp) emptyGrp.onclick = () => showGroupModal();
+        const addItm = document.getElementById('btn-add-item');
+        if (addItm) addItm.onclick = () => showItemModal();
+
+        const itemSearch = document.getElementById('item-search');
+        if (itemSearch) {
+          itemSearch.oninput = e => {
+            ui.itemSearch = e.target.value;
+            const pos = e.target.selectionStart;
+            render();
+            const next = document.getElementById('item-search');
+            if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+          };
+        }
+        const itemFilter = document.getElementById('item-group-filter');
+        if (itemFilter) itemFilter.onchange = e => { ui.itemGroupFilter = e.target.value; render(); };
+
+        document.querySelectorAll('[data-toggle-group]').forEach(b => { b.onclick = () => { ui.collapsedGroups[b.dataset.toggleGroup] = !ui.collapsedGroups[b.dataset.toggleGroup]; render(); }; });
+        document.querySelectorAll('[data-add-item-in]').forEach(b => { b.onclick = () => showItemModal(null, b.dataset.addItemIn); });
+        document.querySelectorAll('[data-edit-group]').forEach(b => { b.onclick = () => showGroupModal(state.groups.find(g => g.id === b.dataset.editGroup)); });
+        document.querySelectorAll('[data-del-group]').forEach(b => {
+          b.onclick = () => {
+            const g = state.groups.find(x => x.id === b.dataset.delGroup);
+            if (!g) return;
+            const count = state.items.filter(it => it.groupId === g.id).length;
+            confirmAction(`Delete "${g.name}"?`, count > 0 ? `This will also remove ${count} item(s) inside this group.` : 'This group will be permanently removed.', 'Delete Group', () => {
+              state.groups = state.groups.filter(x => x.id !== g.id);
+              state.items = state.items.filter(it => it.groupId !== g.id);
+              saveState(); render(); showToast('Group deleted', 'info');
+            });
+          };
+        });
+        document.querySelectorAll('[data-edit-item]').forEach(b => { b.onclick = () => showItemModal(state.items.find(it => it.id === b.dataset.editItem)); });
+        document.querySelectorAll('[data-del-item]').forEach(b => {
+          b.onclick = () => {
+            const it = state.items.find(x => x.id === b.dataset.delItem);
+            if (!it) return;
+            confirmAction(`Delete "${it.name}"?`, 'This item will be removed from future projections and dashboard totals.', 'Delete Item', () => {
+              state.items = state.items.filter(x => x.id !== it.id);
+              saveState(); render(); showToast('Item deleted', 'info');
+            });
+          };
+        });
+
+        const formUrlInp = document.getElementById('input-form-url');
+        if (formUrlInp) {
+          formUrlInp.onchange = e => {
+            state.formBaseUrl = e.target.value.trim();
+            saveState();
+            render();
+            showToast('Public form URL saved', 'info');
+          };
+        }
+        const replyEmailInp = document.getElementById('input-reply-email');
+        if (replyEmailInp) {
+          replyEmailInp.onchange = e => {
+            state.replyEmail = e.target.value.trim();
+            saveState();
+            showToast('Reply email saved', 'info');
+          };
+        }
+
+        const addDept = document.getElementById('btn-add-dept');
+        const emptyDept = document.getElementById('btn-empty-dept');
+        if (addDept) addDept.onclick = () => showDeptModal();
+        if (emptyDept) emptyDept.onclick = () => showDeptModal();
+
+        const importBtn = document.getElementById('btn-import-response');
+        if (importBtn) importBtn.onclick = showImportModal;
+
+        document.querySelectorAll('[data-edit-dept]').forEach(b => { b.onclick = () => showDeptModal(state.departments.find(d => d.id === b.dataset.editDept)); });
+        document.querySelectorAll('[data-del-dept]').forEach(b => {
+          b.onclick = () => {
+            const d = state.departments.find(x => x.id === b.dataset.delDept);
+            if (!d) return;
+            confirmAction(`Delete "${d.name}"?`, 'This removes the department and all of its stored monthly submissions.', 'Delete Department', () => {
+              state.departments = state.departments.filter(x => x.id !== d.id);
+              Object.keys(state.submissions).forEach(k => { if (k.endsWith(`::${d.id}`)) delete state.submissions[k]; });
+              saveState(); render(); showToast('Department deleted', 'info');
+            });
+          };
+        });
+        document.querySelectorAll('[data-copy-dept]').forEach(b => {
+          b.onclick = () => {
+            const d = state.departments.find(x => x.id === b.dataset.copyDept);
+            if (d) copyText(buildDepartmentLink(d), `Link copied for ${d.name}!`);
+          };
+        });
+        document.querySelectorAll('[data-share-dept]').forEach(b => {
+          b.onclick = () => {
+            const d = state.departments.find(x => x.id === b.dataset.shareDept);
+            if (d) showShareModal(d);
+          };
+        });
+        document.querySelectorAll('[data-manual-dept]').forEach(b => {
+          b.onclick = () => {
+            const d = state.departments.find(x => x.id === b.dataset.manualDept);
+            if (d) showManualEntryModal(d);
+          };
+        });
+        document.querySelectorAll('[data-preview-dept]').forEach(b => {
+          b.onclick = () => {
+            const d = state.departments.find(x => x.id === b.dataset.previewDept);
+            if (!d) return;
+            window.open(buildDepartmentLink(d), '_blank', 'noopener');
+          };
+        });
+        document.querySelectorAll('[data-clear-sub]').forEach(b => {
+          b.onclick = () => {
+            const d = state.departments.find(x => x.id === b.dataset.clearSub);
+            if (!d) return;
+            confirmAction(`Clear submission for ${d.name}?`, `Removes the ${formatMonth(state.activeMonth)} projection and marks the department as Pending.`, 'Clear', () => {
+              delete state.submissions[subKey(state.activeMonth, d.id)];
+              saveState(); render(); showToast('Submission cleared', 'info');
+            });
+          };
+        });
+      }
+
+      render();
+    })();
+  </script>
+</body>
+</html>
